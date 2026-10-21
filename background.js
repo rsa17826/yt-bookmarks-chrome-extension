@@ -139,19 +139,104 @@ function createLimiter(max) {
     })
 }
 
-const thumbLimit = createLimiter(MAX_CONCURRENT_THUMBNAILS)
-const thumbJobs = new Map() // videoId -> in-flight promise, so duplicate requests share one download
+const brandingLimit = createLimiter(MAX_CONCURRENT_THUMBNAILS)
+const brandingJobs = new Map() // videoId -> in-flight promise, so duplicate requests share one job
 
-function ensureThumbnail(videoId) {
-  if (thumbJobs.has(videoId)) return thumbJobs.get(videoId)
-  const job = thumbLimit(async () => {
-    // checked when the job actually starts, not when it was queued
-    if (await getThumb(videoId)) return
-    const response = await fetch(thumbUrl(videoId))
-    if (!response.ok) throw new Error(`Thumbnail download for ${videoId} failed: HTTP ${response.status}`)
-    await putThumb(videoId, await response.blob())
-  }).finally(() => thumbJobs.delete(videoId))
-  thumbJobs.set(videoId, job)
+const DEARROW_BRANDING_API = 'https://sponsor.ajay.app/api/branding/'
+const DEARROW_THUMBNAIL_API = 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail'
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+// DeArrow's rule: the first entry is the best one, and is only used if it is locked or not downvoted.
+const trusted = (entry) => entry.locked || entry.votes >= 0
+
+// DeArrow marks words that must not be auto-formatted with a leading ">"; without a formatter it is dropped.
+const cleanTitle = (title) => title.replace(/(^|\s)>(?=\S)/g, '$1')
+
+// Returns { title, timestamp }. title is the DeArrow title, or null when there is no usable one
+// (the original title is the best). timestamp is the DeArrow thumbnail time, or null when there
+// is no custom thumbnail.
+async function fetchDeArrow(videoId) {
+  // Privacy variant: only the first 4 hex characters of the video id's hash leave the browser.
+  const prefix = (await sha256Hex(videoId)).slice(0, 4)
+  const response = await fetch(DEARROW_BRANDING_API + prefix)
+  if (response.status === 404) return { title: null, timestamp: null }
+  if (!response.ok) throw new Error(`DeArrow lookup for ${videoId} failed: HTTP ${response.status}`)
+  const entry = (await response.json())[videoId]
+  if (!entry) return { title: null, timestamp: null }
+
+  const [topTitle] = entry.titles
+  let title = null
+  if (topTitle && !topTitle.original && trusted(topTitle)) {
+    if (typeof topTitle.title !== 'string') throw new Error(`DeArrow title for ${videoId} is not a string: ${JSON.stringify(topTitle)}`)
+    title = cleanTitle(topTitle.title)
+  }
+  const [topThumbnail] = entry.thumbnails
+  let timestamp = null
+  if (topThumbnail && !topThumbnail.original && trusted(topThumbnail)) {
+    if (typeof topThumbnail.timestamp !== 'number') throw new Error(`DeArrow thumbnail time for ${videoId} is not a number: ${JSON.stringify(topThumbnail)}`)
+    timestamp = topThumbnail.timestamp
+  }
+  return { title, timestamp }
+}
+
+// Returns the rendered DeArrow thumbnail, or null when the service could not render one (HTTP 204).
+async function fetchDeArrowThumbnail(videoId, timestamp) {
+  const response = await fetch(`${DEARROW_THUMBNAIL_API}?videoID=${encodeURIComponent(videoId)}&time=${timestamp}`)
+  if (response.status === 204) {
+    console.warn(`DeArrow rendered no thumbnail for ${videoId}: ${response.headers.get('X-Failure-Reason')}`)
+    return null
+  }
+  if (!response.ok) throw new Error(`DeArrow thumbnail for ${videoId} failed: HTTP ${response.status}`)
+  const blob = await response.blob()
+  if (!blob.type.startsWith('image/')) throw new Error(`DeArrow thumbnail for ${videoId} is ${JSON.stringify(blob.type)}, not an image`)
+  return blob
+}
+
+// Stores the best thumbnail (DeArrow's, else YouTube's) and the DeArrow title. Every step is attempted
+// even if an earlier one failed, so one outage doesn't lose the rest; the first error is rethrown at the end.
+async function runBranding(videoId) {
+  const errors = []
+  const attempt = async (task) => {
+    try {
+      return await task()
+    } catch (error) {
+      errors.push(error)
+      return null
+    }
+  }
+
+  const deArrow = await attempt(() => fetchDeArrow(videoId))
+  const deArrowThumb = deArrow?.timestamp != null ? await attempt(() => fetchDeArrowThumbnail(videoId, deArrow.timestamp)) : null
+  if (deArrowThumb) {
+    await putThumb(videoId, deArrowThumb)
+  } else if (!(await getThumb(videoId))) {
+    await attempt(async () => {
+      const response = await fetch(thumbUrl(videoId))
+      if (!response.ok) throw new Error(`Thumbnail download for ${videoId} failed: HTTP ${response.status}`)
+      await putThumb(videoId, await response.blob())
+    })
+  }
+
+  await enqueue(async () => {
+    const key = BM_PREFIX + videoId
+    const { [key]: bookmark } = await chrome.storage.local.get(key)
+    if (!bookmark) {
+      await deleteThumb(videoId) // removed while this job ran
+    } else if (deArrow && bookmark.dearrowTitle !== deArrow.title) {
+      await chrome.storage.local.set({ [key]: { ...bookmark, dearrowTitle: deArrow.title } })
+    }
+  })
+  if (errors.length > 0) throw errors[0]
+}
+
+function ensureBranding(videoId) {
+  if (brandingJobs.has(videoId)) return brandingJobs.get(videoId)
+  const job = brandingLimit(() => runBranding(videoId)).finally(() => brandingJobs.delete(videoId))
+  brandingJobs.set(videoId, job)
   return job
 }
 
@@ -182,8 +267,8 @@ async function bookmarkTab(tab) {
     await chrome.storage.local.set({ [key]: { ...info, bookmarkedAt: now, progressUpdatedAt: now } })
     return { info, isNew: true }
   })
-  // The bookmark is already saved; a failed download is reported and retried when the page needs it.
-  await ensureThumbnail(videoId).catch((error) => console.error(`Thumbnail for ${videoId} not stored`, error))
+  // The bookmark is already saved; a failed lookup is reported and retried when the page needs it.
+  await ensureBranding(videoId).catch((error) => console.error(`DeArrow/thumbnail for ${videoId} incomplete`, error))
   return result
 }
 
@@ -245,7 +330,15 @@ function validateBookmark(b, index) {
     }
   }
   // only known fields are stored, whatever else the file contains
-  return Object.fromEntries([...STRING_FIELDS, ...NUMBER_FIELDS].map((field) => [field, b[field]]))
+  const known = Object.fromEntries([...STRING_FIELDS, ...NUMBER_FIELDS].map((field) => [field, b[field]]))
+  // dearrowTitle is absent until DeArrow has been looked up, null when it has no title, else a string
+  if (b.dearrowTitle !== undefined) {
+    if (b.dearrowTitle !== null && typeof b.dearrowTitle !== 'string') {
+      throw new Error(`Bookmark #${index} (${b.videoId}) has an invalid "dearrowTitle": ${JSON.stringify(b.dearrowTitle)}`)
+    }
+    known.dearrowTitle = b.dearrowTitle
+  }
+  return known
 }
 
 // All-or-nothing: the whole file is validated before anything is written. A video that is already
@@ -265,9 +358,13 @@ async function importBookmarks(incoming) {
       writes[key] = b
       added++
     } else if (b.progressUpdatedAt > existing.progressUpdatedAt) {
-      writes[key] = b
+      // an older export has no DeArrow title; don't lose the one already stored
+      writes[key] = b.dearrowTitle === undefined && existing.dearrowTitle !== undefined ? { ...b, dearrowTitle: existing.dearrowTitle } : b
       updated++
     } else {
+      if (existing.dearrowTitle === undefined && b.dearrowTitle !== undefined) {
+        writes[key] = { ...existing, dearrowTitle: b.dearrowTitle }
+      }
       kept++
     }
   }
@@ -289,7 +386,7 @@ const handlers = {
       })
     }),
 
-  ensureThumbnail: ({ videoId }) => ensureThumbnail(videoId),
+  ensureBranding: ({ videoId }) => ensureBranding(videoId),
 
   import: ({ bookmarks }) => enqueue(() => importBookmarks(bookmarks)),
 

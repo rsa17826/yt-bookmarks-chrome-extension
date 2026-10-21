@@ -11,11 +11,16 @@ function fraction(b) {
   return b.duration > 0 ? b.currentTime / b.duration : 0
 }
 
+// b.title is YouTube's original title; b.dearrowTitle is DeArrow's (null: it has none, undefined: not looked up yet).
+const dearrowEl = document.getElementById('dearrow')
+const useDeArrow = () => dearrowEl.checked
+const displayTitle = (b) => (useDeArrow() && b.dearrowTitle ? b.dearrowTitle : b.title)
+
 const SORTS = {
   recent: (a, b) => b.bookmarkedAt - a.bookmarkedAt,
   watched: (a, b) => b.progressUpdatedAt - a.progressUpdatedAt,
-  title: (a, b) => a.title.localeCompare(b.title),
-  creator: (a, b) => a.author.localeCompare(b.author) || a.title.localeCompare(b.title),
+  title: (a, b) => displayTitle(a).localeCompare(displayTitle(b)),
+  creator: (a, b) => a.author.localeCompare(b.author) || displayTitle(a).localeCompare(displayTitle(b)),
   progress: (a, b) => fraction(b) - fraction(a),
 }
 
@@ -56,9 +61,12 @@ function buildCard(b) {
   thumb.append(img, len, bar)
 
   const meta = el('div', 'meta')
-  const title = link('', b.title, 'title')
-  title.title = b.title
+  const title = link('', '', 'title')
   const progress = el('span')
+  const altRow = el('div', 'row')
+  const altLabel = el('span', 'k')
+  const altValue = el('span', 'v')
+  altRow.append(altLabel, altValue)
 
   const remove = el('button', 'remove', 'Remove')
   remove.addEventListener('click', async () => {
@@ -72,6 +80,7 @@ function buildCard(b) {
 
   meta.append(
     title,
+    altRow,
     row('Creator', link(channelUrl(b.channelId), b.author)),
     row('Creator ID', el('code', '', b.channelId)),
     row('Video', link(watchUrl(b.videoId), watchUrl(b.videoId))),
@@ -80,11 +89,20 @@ function buildCard(b) {
     remove
   )
   root.append(thumb, meta)
-  return { root, img, thumb, title, len, fill, progress, objectUrl: null }
+  return { root, img, thumb, title, altRow, altLabel, altValue, len, fill, progress, objectUrl: null }
 }
 
 // Progress is the only thing that changes after a bookmark is created.
 function updateCard(card, b) {
+  const shown = displayTitle(b)
+  card.title.textContent = shown
+  card.title.title = shown
+  // the other title, when there is one and it differs
+  const other = shown === b.title ? b.dearrowTitle : b.title
+  card.altRow.hidden = !other || other === shown
+  card.altLabel.textContent = shown === b.title ? 'DeArrow' : 'Original'
+  card.altValue.textContent = other
+  card.altValue.title = other
   const resume = b.currentTime >= 5 ? `${watchUrl(b.videoId)}&t=${Math.floor(b.currentTime)}s` : watchUrl(b.videoId)
   card.thumb.href = resume
   card.title.href = resume
@@ -99,24 +117,28 @@ function updateCard(card, b) {
   }
 }
 
-// Thumbnails come from the local store; one that is missing (older bookmark) is downloaded once.
-async function showThumbnail(videoId, card) {
-  let blob = await getThumb(videoId)
-  if (!blob) {
-    const response = await chrome.runtime.sendMessage({ type: 'ensureThumbnail', videoId })
-    if (!response.ok) {
-      card.img.alt = `Thumbnail unavailable: ${response.error}`
-      throw new Error(response.error)
-    }
-    blob = await getThumb(videoId)
+// Thumbnails come from the local store. A missing one, or a bookmark DeArrow hasn't been checked for
+// yet (older bookmark), asks the background worker once; it stores DeArrow's thumbnail and title.
+async function showThumbnail(b, card) {
+  let blob = await getThumb(b.videoId)
+  let failure
+  if (!blob || b.dearrowTitle === undefined) {
+    const response = await chrome.runtime.sendMessage({ type: 'ensureBranding', videoId: b.videoId })
+    if (!response.ok) failure = response.error
+    blob = await getThumb(b.videoId)
   }
-  if (cards.get(videoId) !== card) return // removed while loading
-  card.objectUrl = URL.createObjectURL(blob)
-  card.img.src = card.objectUrl
+  if (cards.get(b.videoId) !== card) return // removed while loading
+  if (blob) {
+    card.objectUrl = URL.createObjectURL(blob)
+    card.img.src = card.objectUrl
+  } else {
+    card.img.alt = `Thumbnail unavailable: ${failure}`
+  }
+  if (failure) throw new Error(failure)
 }
 
 function matches(b, query) {
-  return [b.title, b.author, b.channelId, b.videoId].some((s) => s.toLowerCase().includes(query))
+  return [b.title, b.dearrowTitle, b.author, b.channelId, b.videoId].some((s) => s?.toLowerCase().includes(query))
 }
 
 function render() {
@@ -136,7 +158,7 @@ function render() {
     if (!cards.has(b.videoId)) {
       const created = buildCard(b)
       cards.set(b.videoId, created)
-      showThumbnail(b.videoId, created)
+      showThumbnail(b, created)
     }
     const card = cards.get(b.videoId)
     updateCard(card, b)
@@ -194,6 +216,13 @@ fileEl.addEventListener('change', async () => {
     importButton.textContent = 'Import'
     importButton.disabled = false
   }
+})
+
+localStorage.dearrow ??= 'true'
+dearrowEl.checked = localStorage.dearrow === 'true'
+dearrowEl.addEventListener('change', () => {
+  localStorage.dearrow = dearrowEl.checked
+  render()
 })
 
 localStorage.sort ??= 'recent'

@@ -31,6 +31,7 @@ header {
 }
 
 h1 { margin: 0 8px 0 4px; font-size: 14px; white-space: nowrap; }
+label { display: flex; align-items: center; gap: 3px; color: var(--dim); white-space: nowrap; }
 #count { color: var(--dim); padding: 0 4px; white-space: nowrap; }
 
 input, select, button {
@@ -118,6 +119,7 @@ a:hover { text-decoration: underline; }
 }
 
 .row { display: flex; gap: 6px; min-width: 0; }
+.row[hidden] { display: none; }
 .k { flex: none; width: 66px; color: var(--dim); }
 .v { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .v a { display: inline; }

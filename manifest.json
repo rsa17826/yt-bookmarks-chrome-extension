@@ -5,7 +5,7 @@
   "description": "Bookmark YouTube videos with live watch progress, and bookmark + close all video tabs in a window.",
   "minimum_chrome_version": "111",
   "permissions": ["storage", "scripting"],
-  "host_permissions": ["https://www.youtube.com/*", "https://i.ytimg.com/*"],
+  "host_permissions": ["https://www.youtube.com/*", "https://i.ytimg.com/*", "https://sponsor.ajay.app/*", "https://dearrow-thumb.ajay.app/*"],
   "background": { "service_worker": "background.js" },
   "action": {
     "default_title": "YouTube Bookmarks",
