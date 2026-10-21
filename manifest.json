@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "YouTube Bookmarks",
+  "version": "1.0.0",
+  "description": "Bookmark YouTube videos with live watch progress, and bookmark + close all video tabs in a window.",
+  "minimum_chrome_version": "111",
+  "permissions": ["storage", "scripting"],
+  "host_permissions": ["https://www.youtube.com/*", "https://i.ytimg.com/*"],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_title": "YouTube Bookmarks",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/16.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["shared.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "bookmark-current": {
+      "suggested_key": { "default": "Alt+Shift+B" },
+      "description": "Bookmark the current YouTube video"
+    },
+    "bookmark-and-close-all": {
+      "suggested_key": { "default": "Alt+Shift+X" },
+      "description": "Bookmark and close all YouTube video tabs in this window"
+    }
+  }
+}
