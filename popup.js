@@ -12,24 +12,38 @@ async function call(type) {
   return response.result
 }
 
-// Shows the returned text, or the thrown error (which is also rethrown so it reaches the console).
-function onClick(id, action) {
+// Runs the action with a spinner and all buttons disabled, then shows the returned text or the
+// thrown error (which is also rethrown so it reaches the console).
+function onClick(id, label, action) {
   document.getElementById(id).addEventListener('click', async () => {
+    const buttons = document.querySelectorAll('button')
+    buttons.forEach((button) => (button.disabled = true))
+    statusEl.className = 'busy'
+    const stop = startSpinner((frame) => (statusEl.textContent = `${frame} ${label}`))
+    let result
+    let failure
     try {
-      show(await action(), false)
+      result = await action()
     } catch (error) {
-      show(error.message, true)
-      throw error
+      failure = error
+    } finally {
+      stop()
+      buttons.forEach((button) => (button.disabled = false))
     }
+    if (failure) {
+      show(failure.message, true)
+      throw failure
+    }
+    show(result, false)
   })
 }
 
-onClick('bookmark', async () => {
+onClick('bookmark', 'Bookmarking...', async () => {
   const { title, isNew } = await call('bookmarkActive')
   return isNew ? `Bookmarked: ${title}` : `Already bookmarked: ${title}`
 })
 
-onClick('closeAll', async () => {
+onClick('closeAll', 'Bookmarking and closing tabs...', async () => {
   const { added, closed, failures } = await call('bookmarkAndCloseAll')
   const summary = `Closed ${closed} tab(s), ${added} new bookmark(s)`
   if (failures.length > 0) {
@@ -39,7 +53,7 @@ onClick('closeAll', async () => {
   return summary
 })
 
-onClick('open', async () => {
+onClick('open', 'Opening...', async () => {
   const url = chrome.runtime.getURL('bookmarks.html')
   const [existing] = await chrome.tabs.query({ url })
   if (existing) {

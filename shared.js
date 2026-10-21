@@ -51,3 +51,12 @@ async function thumbRequest(mode, makeRequest) {
 const getThumb = (videoId) => thumbRequest('readonly', (store) => store.get(videoId))
 const putThumb = (videoId, blob) => thumbRequest('readwrite', (store) => store.put(blob, videoId))
 const deleteThumb = (videoId) => thumbRequest('readwrite', (store) => store.delete(videoId))
+
+// ASCII spinner: calls onFrame("|"), then "/", "-", "\\" ... until the returned stop() is called.
+const SPINNER_FRAMES = ['|', '/', '-', '\\']
+function startSpinner(onFrame) {
+  let i = 0
+  onFrame(SPINNER_FRAMES[0])
+  const timer = setInterval(() => onFrame(SPINNER_FRAMES[++i % SPINNER_FRAMES.length]), 120)
+  return () => clearInterval(timer)
+}

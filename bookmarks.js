@@ -172,10 +172,13 @@ document.getElementById('export').addEventListener('click', () => {
 })
 
 const fileEl = document.getElementById('file')
-document.getElementById('import').addEventListener('click', () => fileEl.click())
+const importButton = document.getElementById('import')
+importButton.addEventListener('click', () => fileEl.click())
 fileEl.addEventListener('change', async () => {
   const [file] = fileEl.files
   fileEl.value = '' // lets the same file be chosen again
+  importButton.disabled = true
+  const stop = startSpinner((frame) => (importButton.textContent = `Importing ${frame}`))
   try {
     const data = JSON.parse(await file.text())
     if (data.format !== EXPORT_FORMAT) throw new Error(`${file.name} is not a YouTube Bookmarks export`)
@@ -186,6 +189,10 @@ fileEl.addEventListener('change', async () => {
   } catch (error) {
     alert(`Import failed, nothing was changed:\n${error.message}`)
     throw error
+  } finally {
+    stop()
+    importButton.textContent = 'Import'
+    importButton.disabled = false
   }
 })
 

@@ -33,8 +33,10 @@ button {
 }
 
 button:hover { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: default; }
 
 #status { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 #status:empty { display: none; }
+#status.busy { color: #9a9aa2; font-family: ui-monospace, monospace; }
 #status.ok { color: #7bd88f; }
 #status.error { color: #ff7b72; }

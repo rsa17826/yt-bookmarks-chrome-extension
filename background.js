@@ -114,11 +114,45 @@ async function extractInfo(tabId, videoId) {
   return (await readFromPage(tabId, videoId)) ?? (await fetchInfo(videoId))
 }
 
-async function ensureThumbnail(videoId) {
-  if (await getThumb(videoId)) return
-  const response = await fetch(thumbUrl(videoId))
-  if (!response.ok) throw new Error(`Thumbnail download for ${videoId} failed: HTTP ${response.status}`)
-  await putThumb(videoId, await response.blob())
+const MAX_CONCURRENT_THUMBNAILS = 10
+
+// Runs at most `max` tasks at once; the rest wait in order.
+function createLimiter(max) {
+  let active = 0
+  const waiting = []
+  function next() {
+    if (active >= max || waiting.length === 0) return
+    active++
+    waiting.shift()()
+  }
+  return (task) =>
+    new Promise((resolve, reject) => {
+      waiting.push(() => {
+        task()
+          .then(resolve, reject)
+          .finally(() => {
+            active--
+            next()
+          })
+      })
+      next()
+    })
+}
+
+const thumbLimit = createLimiter(MAX_CONCURRENT_THUMBNAILS)
+const thumbJobs = new Map() // videoId -> in-flight promise, so duplicate requests share one download
+
+function ensureThumbnail(videoId) {
+  if (thumbJobs.has(videoId)) return thumbJobs.get(videoId)
+  const job = thumbLimit(async () => {
+    // checked when the job actually starts, not when it was queued
+    if (await getThumb(videoId)) return
+    const response = await fetch(thumbUrl(videoId))
+    if (!response.ok) throw new Error(`Thumbnail download for ${videoId} failed: HTTP ${response.status}`)
+    await putThumb(videoId, await response.blob())
+  }).finally(() => thumbJobs.delete(videoId))
+  thumbJobs.set(videoId, job)
+  return job
 }
 
 async function bookmarkTab(tab) {
@@ -284,13 +318,24 @@ async function flashBadge(text, color) {
   setTimeout(() => chrome.action.setBadgeText({ text: '' }), 3000)
 }
 
+// Shows the spinner on the toolbar badge while `task` runs.
+async function withBadgeSpinner(task) {
+  await chrome.action.setBadgeBackgroundColor({ color: '#1565c0' })
+  const stop = startSpinner((frame) => chrome.action.setBadgeText({ text: frame }))
+  try {
+    return await task()
+  } finally {
+    stop()
+  }
+}
+
 chrome.commands.onCommand.addListener(async (command, tab) => {
   try {
     if (command === 'bookmark-current') {
-      await bookmarkActive(tab.windowId)
+      await withBadgeSpinner(() => bookmarkActive(tab.windowId))
       await flashBadge('OK', '#2e7d32')
     } else if (command === 'bookmark-and-close-all') {
-      const { closed, failures } = await bookmarkAndCloseAll(tab.windowId)
+      const { closed, failures } = await withBadgeSpinner(() => bookmarkAndCloseAll(tab.windowId))
       await flashBadge(failures.length ? 'ERR' : String(closed), failures.length ? '#c62828' : '#2e7d32')
     } else {
       throw new Error(`Unknown command ${command}`)
