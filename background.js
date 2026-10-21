@@ -195,6 +195,52 @@ async function bookmarkAndCloseAll(windowId) {
   return { added, closed: closable.length, failures }
 }
 
+const STRING_FIELDS = ['videoId', 'title', 'author', 'channelId']
+const NUMBER_FIELDS = ['currentTime', 'duration', 'bookmarkedAt', 'progressUpdatedAt']
+
+function validateBookmark(b, index) {
+  if (typeof b !== 'object' || b === null) throw new Error(`Bookmark #${index} is not an object`)
+  for (const field of STRING_FIELDS) {
+    if (typeof b[field] !== 'string' || b[field] === '') {
+      throw new Error(`Bookmark #${index} (${JSON.stringify(b.videoId)}) has an invalid "${field}": ${JSON.stringify(b[field])}`)
+    }
+  }
+  for (const field of NUMBER_FIELDS) {
+    if (!Number.isFinite(b[field])) {
+      throw new Error(`Bookmark #${index} (${b.videoId}) has an invalid "${field}": ${JSON.stringify(b[field])}`)
+    }
+  }
+  // only known fields are stored, whatever else the file contains
+  return Object.fromEntries([...STRING_FIELDS, ...NUMBER_FIELDS].map((field) => [field, b[field]]))
+}
+
+// All-or-nothing: the whole file is validated before anything is written. A video that is already
+// bookmarked keeps whichever copy was watched most recently.
+async function importBookmarks(incoming) {
+  if (!Array.isArray(incoming)) throw new Error('"bookmarks" must be an array')
+  const valid = incoming.map(validateBookmark)
+  const all = await chrome.storage.local.get(null)
+  const writes = {}
+  let added = 0
+  let updated = 0
+  let kept = 0
+  for (const b of valid) {
+    const key = BM_PREFIX + b.videoId
+    const existing = writes[key] ?? all[key]
+    if (!existing) {
+      writes[key] = b
+      added++
+    } else if (b.progressUpdatedAt > existing.progressUpdatedAt) {
+      writes[key] = b
+      updated++
+    } else {
+      kept++
+    }
+  }
+  await chrome.storage.local.set(writes)
+  return { added, updated, kept }
+}
+
 const handlers = {
   bookmarkActive: ({ windowId }) => bookmarkActive(windowId),
   bookmarkAndCloseAll: ({ windowId }) => bookmarkAndCloseAll(windowId),
@@ -210,6 +256,8 @@ const handlers = {
     }),
 
   ensureThumbnail: ({ videoId }) => ensureThumbnail(videoId),
+
+  import: ({ bookmarks }) => enqueue(() => importBookmarks(bookmarks)),
 
   remove: ({ videoId }) =>
     enqueue(async () => {

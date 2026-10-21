@@ -154,6 +154,41 @@ function render() {
   countEl.textContent = `${shown} / ${bookmarks.size}`
 }
 
+const EXPORT_FORMAT = 'yt-bookmarks'
+
+document.getElementById('export').addEventListener('click', () => {
+  const data = {
+    format: EXPORT_FORMAT,
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    bookmarks: [...bookmarks.values()].sort(SORTS.recent),
+  }
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
+  const a = el('a')
+  a.href = url
+  a.download = `youtube-bookmarks-${new Date().toISOString().slice(0, 10)}.json`
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 10000)
+})
+
+const fileEl = document.getElementById('file')
+document.getElementById('import').addEventListener('click', () => fileEl.click())
+fileEl.addEventListener('change', async () => {
+  const [file] = fileEl.files
+  fileEl.value = '' // lets the same file be chosen again
+  try {
+    const data = JSON.parse(await file.text())
+    if (data.format !== EXPORT_FORMAT) throw new Error(`${file.name} is not a YouTube Bookmarks export`)
+    const response = await chrome.runtime.sendMessage({ type: 'import', bookmarks: data.bookmarks })
+    if (!response.ok) throw new Error(response.error)
+    const { added, updated, kept } = response.result
+    alert(`Imported ${added} new, updated ${updated}, kept ${kept} existing.`)
+  } catch (error) {
+    alert(`Import failed, nothing was changed:\n${error.message}`)
+    throw error
+  }
+})
+
 localStorage.sort ??= 'recent'
 sortEl.value = localStorage.sort
 sortEl.addEventListener('change', () => {
