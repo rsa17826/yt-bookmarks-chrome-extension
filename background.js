@@ -314,6 +314,96 @@ async function bookmarkAndCloseAll(windowId) {
   return { added, closed: closable.length, failures }
 }
 
+// Groups: the registry (an ordered list of names) lives under one storage key; a bookmark's
+// memberships are the names in its optional `groups` array (absent on bookmarks that never had one).
+const MAX_GROUP_NAME_LENGTH = 40
+
+function validateGroupName(name) {
+  if (typeof name !== 'string' || name === '' || name !== name.trim()) {
+    throw new Error(`Invalid group name ${JSON.stringify(name)}: it must be non-empty text without leading or trailing spaces`)
+  }
+  if (name.length > MAX_GROUP_NAME_LENGTH) {
+    throw new Error(`Group name ${JSON.stringify(name)} is longer than ${MAX_GROUP_NAME_LENGTH} characters`)
+  }
+  return name
+}
+
+async function readGroups() {
+  const { [GROUPS_KEY]: groups } = await chrome.storage.local.get(GROUPS_KEY)
+  return groups ?? [] // absent until the first group is created
+}
+
+const sameName = (a, b) => a.toLowerCase() === b.toLowerCase()
+
+async function bookmarkEntries() {
+  const all = await chrome.storage.local.get(null)
+  return Object.entries(all).filter(([key]) => key.startsWith(BM_PREFIX))
+}
+
+const groupHandlers = {
+  createGroup: ({ name }) =>
+    enqueue(async () => {
+      validateGroupName(name)
+      const groups = await readGroups()
+      const clash = groups.find((g) => sameName(g, name))
+      if (clash) throw new Error(`A group named "${clash}" already exists`)
+      const next = [...groups, name]
+      await chrome.storage.local.set({ [GROUPS_KEY]: next })
+      return { groups: next }
+    }),
+
+  renameGroup: ({ from, to }) =>
+    enqueue(async () => {
+      validateGroupName(to)
+      const groups = await readGroups()
+      if (!groups.includes(from)) throw new Error(`No group named "${from}"`)
+      const clash = groups.find((g) => g !== from && sameName(g, to))
+      if (clash) throw new Error(`A group named "${clash}" already exists`)
+      const next = groups.map((g) => (g === from ? to : g))
+      const writes = { [GROUPS_KEY]: next }
+      for (const [key, b] of await bookmarkEntries()) {
+        if (b.groups?.includes(from)) writes[key] = { ...b, groups: b.groups.map((g) => (g === from ? to : g)) }
+      }
+      await chrome.storage.local.set(writes)
+      return { groups: next }
+    }),
+
+  deleteGroup: ({ name }) =>
+    enqueue(async () => {
+      const groups = await readGroups()
+      if (!groups.includes(name)) throw new Error(`No group named "${name}"`)
+      const next = groups.filter((g) => g !== name)
+      const writes = { [GROUPS_KEY]: next }
+      for (const [key, b] of await bookmarkEntries()) {
+        if (b.groups?.includes(name)) writes[key] = { ...b, groups: b.groups.filter((g) => g !== name) }
+      }
+      await chrome.storage.local.set(writes)
+      return { groups: next }
+    }),
+
+  // Adds and/or removes group memberships for several bookmarks at once (all-or-nothing).
+  updateGroups: ({ videoIds, add, remove }) =>
+    enqueue(async () => {
+      if (!Array.isArray(videoIds) || videoIds.length === 0) throw new Error('updateGroups needs at least one video')
+      const groups = await readGroups()
+      for (const name of add) {
+        if (!groups.includes(name)) throw new Error(`No group named "${name}"`)
+      }
+      const stored = await chrome.storage.local.get(videoIds.map((id) => BM_PREFIX + id))
+      const writes = {}
+      for (const id of videoIds) {
+        const key = BM_PREFIX + id
+        const b = stored[key]
+        if (!b) throw new Error(`No bookmark for video ${id}`)
+        const next = (b.groups ?? []).filter((g) => !remove.includes(g))
+        for (const name of add) if (!next.includes(name)) next.push(name)
+        if (JSON.stringify(next) !== JSON.stringify(b.groups ?? [])) writes[key] = { ...b, groups: next }
+      }
+      await chrome.storage.local.set(writes)
+      return { changed: Object.keys(writes).length }
+    }),
+}
+
 const STRING_FIELDS = ['videoId', 'title', 'author', 'channelId']
 const NUMBER_FIELDS = ['currentTime', 'duration', 'bookmarkedAt', 'progressUpdatedAt']
 
@@ -338,14 +428,39 @@ function validateBookmark(b, index) {
     }
     known.dearrowTitle = b.dearrowTitle
   }
+  if (b.groups !== undefined) {
+    if (!Array.isArray(b.groups)) {
+      throw new Error(`Bookmark #${index} (${b.videoId}) has an invalid "groups": ${JSON.stringify(b.groups)}`)
+    }
+    known.groups = [...new Set(b.groups.map((name) => validateGroupName(name)))]
+  }
   return known
 }
 
+// Keeps what `primary` lacks from `other`: its DeArrow title, and the union of both group memberships.
+function fillFrom(primary, other) {
+  const next = { ...primary }
+  if (next.dearrowTitle === undefined && other.dearrowTitle !== undefined) next.dearrowTitle = other.dearrowTitle
+  if (primary.groups !== undefined || other.groups !== undefined) {
+    next.groups = [...new Set([...(primary.groups ?? []), ...(other.groups ?? [])])]
+  }
+  return next
+}
+
 // All-or-nothing: the whole file is validated before anything is written. A video that is already
-// bookmarked keeps whichever copy was watched most recently.
-async function importBookmarks(incoming) {
+// bookmarked keeps whichever copy was watched most recently; group memberships are merged, never lost.
+async function importBookmarks(incoming, incomingGroups) {
   if (!Array.isArray(incoming)) throw new Error('"bookmarks" must be an array')
+  if (incomingGroups !== undefined && !Array.isArray(incomingGroups)) throw new Error('"groups" must be an array')
   const valid = incoming.map(validateBookmark)
+  const fileGroups = incomingGroups === undefined ? [] : incomingGroups.map(validateGroupName)
+
+  const registry = await readGroups()
+  const nextRegistry = [...registry]
+  for (const name of [...fileGroups, ...valid.flatMap((b) => b.groups ?? [])]) {
+    if (!nextRegistry.includes(name)) nextRegistry.push(name)
+  }
+
   const all = await chrome.storage.local.get(null)
   const writes = {}
   let added = 0
@@ -358,18 +473,18 @@ async function importBookmarks(incoming) {
       writes[key] = b
       added++
     } else if (b.progressUpdatedAt > existing.progressUpdatedAt) {
-      // an older export has no DeArrow title; don't lose the one already stored
-      writes[key] = b.dearrowTitle === undefined && existing.dearrowTitle !== undefined ? { ...b, dearrowTitle: existing.dearrowTitle } : b
+      writes[key] = fillFrom(b, existing)
       updated++
     } else {
-      if (existing.dearrowTitle === undefined && b.dearrowTitle !== undefined) {
-        writes[key] = { ...existing, dearrowTitle: b.dearrowTitle }
-      }
+      const next = fillFrom(existing, b)
+      if (JSON.stringify(next) !== JSON.stringify(existing)) writes[key] = next
       kept++
     }
   }
+  const groupsAdded = nextRegistry.length - registry.length
+  if (groupsAdded > 0) writes[GROUPS_KEY] = nextRegistry
   await chrome.storage.local.set(writes)
-  return { added, updated, kept }
+  return { added, updated, kept, groupsAdded }
 }
 
 const handlers = {
@@ -388,7 +503,9 @@ const handlers = {
 
   ensureBranding: ({ videoId }) => ensureBranding(videoId),
 
-  import: ({ bookmarks }) => enqueue(() => importBookmarks(bookmarks)),
+  import: ({ bookmarks, groups }) => enqueue(() => importBookmarks(bookmarks, groups)),
+
+  ...groupHandlers,
 
   remove: ({ videoId }) =>
     enqueue(async () => {

@@ -28,6 +28,7 @@ header {
   padding: 4px;
   background: var(--bg);
   border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
 }
 
 h1 { margin: 0 8px 0 4px; font-size: 14px; white-space: nowrap; }
@@ -43,8 +44,12 @@ input, select, button {
   font: inherit;
 }
 
-#search { flex: 1; min-width: 0; }
+#search { flex: 1; min-width: 140px; }
 button { cursor: pointer; }
+button:disabled { opacity: 0.45; cursor: default; }
+#bulk { flex-basis: 100%; display: flex; align-items: center; gap: 4px; }
+#bulk[hidden] { display: none; }
+#bulkPickers { display: flex; gap: 4px; }
 button:hover { border-color: var(--accent); }
 
 #empty { padding: 12px; color: var(--dim); }
@@ -126,3 +131,14 @@ a:hover { text-decoration: underline; }
 code { font: 12px ui-monospace, monospace; user-select: all; }
 
 .remove { align-self: flex-start; margin-top: auto; padding: 1px 6px; font-size: 12px; }
+
+.card { position: relative; }
+.pick { position: absolute; left: 6px; top: 6px; z-index: 1; margin: 0; padding: 0; }
+
+.groups { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin: 1px 0; }
+.chip { display: inline-flex; align-items: center; background: #26262c; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; }
+.chip button { border: 0; background: none; padding: 0 4px; font-size: 12px; border-radius: 10px; }
+.chip .name { padding-right: 2px; }
+.addgroup { font-size: 12px; padding: 0 2px; max-width: 110px; }
+
+.group-heading { grid-column: 1 / -1; margin: 6px 4px 0; padding-bottom: 2px; font-size: 13px; color: var(--dim); border-bottom: 1px solid var(--line); }

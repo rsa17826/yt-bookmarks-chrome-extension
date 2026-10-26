@@ -16,12 +16,23 @@
       <option value="title">Title</option>
       <option value="creator">Creator</option>
       <option value="progress">Most watched</option>
+      <option value="group">Group</option>
     </select>
+    <select id="group" title="Filter by group"></select>
+    <button id="newGroup" title="Create a group">+ Group</button>
+    <button id="renameGroup">Rename</button>
+    <button id="deleteGroup">Delete</button>
     <label><input id="dearrow" type="checkbox"> DeArrow titles</label>
     <span id="count"></span>
+    <button id="selectShown" title="Select every bookmark currently shown">Select shown</button>
     <button id="export">Export</button>
     <button id="import">Import</button>
     <input id="file" type="file" accept="application/json,.json" hidden>
+    <div id="bulk" hidden>
+      <span id="selCount"></span>
+      <span id="bulkPickers"></span>
+      <button id="clearSel">Clear selection</button>
+    </div>
   </header>
   <div id="empty" hidden>No bookmarks yet. Open a video and use the toolbar button.</div>
   <main id="list"></main>

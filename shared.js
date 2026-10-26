@@ -3,6 +3,9 @@
 // Each bookmark lives under its own storage key: "bm:<videoId>".
 const BM_PREFIX = 'bm:'
 
+// The ordered list of group names lives under this one key.
+const GROUPS_KEY = 'groups'
+
 function watchUrl(videoId) {
   return `https://www.youtube.com/watch?v=${videoId}`
 }
