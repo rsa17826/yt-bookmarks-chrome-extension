@@ -279,6 +279,23 @@ async function bookmarkActive(windowId) {
   return { title: info.title, isNew }
 }
 
+const removeBookmark = (videoId) =>
+  enqueue(async () => {
+    await chrome.storage.local.remove(BM_PREFIX + videoId)
+    await deleteThumb(videoId)
+  })
+
+async function unbookmarkActive(windowId) {
+  const [tab] = await chrome.tabs.query({ active: true, windowId, url: WATCH_PATTERN })
+  if (!tab) throw new Error('The active tab is not a YouTube video page')
+  const videoId = videoIdOf(tab)
+  const key = BM_PREFIX + videoId
+  const { [key]: bookmark } = await chrome.storage.local.get(key)
+  if (!bookmark) throw new Error(`${videoId} is not bookmarked`)
+  await removeBookmark(videoId)
+  return { title: bookmark.title }
+}
+
 async function bookmarkAndCloseAll(windowId) {
   const hasAccess = await chrome.permissions.contains({ origins: ['https://www.youtube.com/*'] })
   if (!hasAccess) {
@@ -507,11 +524,9 @@ const handlers = {
 
   ...groupHandlers,
 
-  remove: ({ videoId }) =>
-    enqueue(async () => {
-      await chrome.storage.local.remove(BM_PREFIX + videoId)
-      await deleteThumb(videoId)
-    }),
+  unbookmarkActive: ({ windowId }) => unbookmarkActive(windowId),
+
+  remove: ({ videoId }) => removeBookmark(videoId),
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -548,6 +563,9 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
     if (command === 'bookmark-current') {
       await withBadgeSpinner(() => bookmarkActive(tab.windowId))
       await flashBadge('OK', '#2e7d32')
+    } else if (command === 'unbookmark-current') {
+      await withBadgeSpinner(() => unbookmarkActive(tab.windowId))
+      await flashBadge('DEL', '#ef6c00')
     } else if (command === 'bookmark-and-close-all') {
       const { closed, failures } = await withBadgeSpinner(() => bookmarkAndCloseAll(tab.windowId))
       await flashBadge(failures.length ? 'ERR' : String(closed), failures.length ? '#c62828' : '#2e7d32')

@@ -10,6 +10,7 @@ chrome.storage.local.get(null).then((all) => {
   for (const [key, bookmark] of Object.entries(all)) {
     if (key.startsWith(BM_PREFIX)) durations.set(bookmark.videoId, bookmark.duration)
   }
+  updateIndicator()
 })
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -24,7 +25,29 @@ chrome.storage.onChanged.addListener((changes, area) => {
       lastSent.delete(videoId)
     }
   }
+  updateIndicator()
 })
+
+// Small dark badge in the corner of a watch page whose video is bookmarked.
+let indicator = null
+function updateIndicator() {
+  const url = new URL(location.href)
+  const videoId = url.pathname === '/watch' ? url.searchParams.get('v') : null
+  const show = videoId !== null && durations.has(videoId)
+  if (!show) {
+    if (indicator) indicator.hidden = true
+    return
+  }
+  if (!indicator) {
+    indicator = document.createElement('div')
+    indicator.textContent = '★ Bookmarked'
+    indicator.style.cssText =
+      'position:fixed;left:8px;bottom:8px;z-index:2147483647;padding:2px 6px;border-radius:4px;' +
+      'background:#202020;color:#ffd54f;font:12px/1.4 sans-serif;pointer-events:none;opacity:.9'
+    document.documentElement.append(indicator)
+  }
+  indicator.hidden = false
+}
 
 function report(force) {
   const url = new URL(location.href)
@@ -53,6 +76,8 @@ function report(force) {
 }
 
 setInterval(() => report(false), TICK_MS)
+// YouTube fires this after each in-page navigation, so the badge follows the video immediately.
+document.addEventListener('yt-navigate-finish', updateIndicator)
 // Media events don't bubble, so listen in the capture phase.
 document.addEventListener('pause', () => report(true), true)
 document.addEventListener('seeked', () => report(true), true)

@@ -33,6 +33,10 @@
       "suggested_key": { "default": "Alt+Shift+B" },
       "description": "Bookmark the current YouTube video"
     },
+    "unbookmark-current": {
+      "suggested_key": { "default": "Alt+Shift+U" },
+      "description": "Remove the current YouTube video from bookmarks"
+    },
     "bookmark-and-close-all": {
       "suggested_key": { "default": "Alt+Shift+X" },
       "description": "Bookmark and close all YouTube video tabs in this window"
